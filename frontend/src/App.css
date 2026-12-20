@@ -1,0 +1,19 @@
+.container { max-width: 900px; margin: 2rem auto; padding: 0 1rem; font-family: system-ui, sans-serif; }
+.subtitle { color: #555; margin-bottom: 1.5rem; }
+.prd-form { display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 2rem; }
+.prd-form textarea { padding: 0.75rem; font-size: 1rem; border-radius: 6px; border: 1px solid #ccc; }
+button { padding: 0.7rem 1.2rem; background: #2563eb; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
+button:disabled { opacity: 0.6; cursor: not-allowed; }
+.run-meta { display: flex; gap: 1.5rem; margin-bottom: 1rem; background: #f3f4f6; padding: 0.75rem 1rem; border-radius: 6px; }
+.story-card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem; background: #fff; }
+.story-header { display: flex; justify-content: space-between; align-items: center; }
+.points-badge { background: #dbeafe; color: #1e40af; padding: 0.25rem 0.6rem; border-radius: 999px; font-weight: 600; font-size: 0.85rem; }
+.finding-item { padding: 0.5rem 0.75rem; margin-bottom: 0.5rem; border-left: 4px solid #6b7280; background: #f9fafb; border-radius: 4px; }
+.severity-high { border-left-color: #dc2626; }
+.severity-medium { border-left-color: #d97706; }
+.suggestion { font-size: 0.85rem; color: #4b5563; margin-top: 0.2rem; }
+.votes-row { display: flex; flex-direction: column; gap: 0.4rem; }
+.vote-pill { font-size: 0.9rem; background: #f3f4f6; padding: 0.4rem 0.6rem; border-radius: 4px; }
+.approval-bar { display: flex; justify-content: space-between; align-items: center; padding: 1rem; background: #fef3c7; border-radius: 8px; margin-top: 1.5rem; }
+.success-banner { padding: 1rem; background: #d1fae5; color: #065f46; border-radius: 8px; margin-top: 1rem; font-weight: 600; }
+.error { color: #dc2626; font-weight: 600; }
