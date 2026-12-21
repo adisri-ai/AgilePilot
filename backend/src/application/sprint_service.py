@@ -9,8 +9,19 @@ class SprintService:
     def __init__(self, graph, tracker: IssueTracker):
         self._graph = graph
         self._tracker = tracker
-        # Stores pending PRD text for runs started via SSE streaming
-        self._pending_prds: dict[str, tuple[str, int]] = {}
+        # Stores pending PRD text + tenant context for runs started via SSE streaming
+        self._pending_prds: dict[str, tuple[str, int, str | None, str | None]] = {}
+
+    @staticmethod
+    def _thread_id(
+        run_id: str,
+        user_id: str | None = None,
+        project_id: str | None = None,
+    ) -> str:
+        """Scopes LangGraph checkpoints by user and project for multi-tenant isolation."""
+        if user_id and project_id:
+            return f"{user_id}:{project_id}:{run_id}"
+        return run_id
 
     def _build_initial_state(self, prd_text: str, max_debate_rounds: int = 2) -> dict:
         return {
@@ -26,17 +37,30 @@ class SprintService:
             "status": "running",
         }
 
-    def start_refinement(self, prd_text: str, max_debate_rounds: int = 2) -> dict:
+    def start_refinement(
+        self,
+        prd_text: str,
+        max_debate_rounds: int = 2,
+        user_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict:
         run_id = str(uuid.uuid4())[:8]
-        config = {"configurable": {"thread_id": run_id}}
+        thread_id = self._thread_id(run_id, user_id, project_id)
+        config = {"configurable": {"thread_id": thread_id}}
         initial_state = self._build_initial_state(prd_text, max_debate_rounds)
         self._graph.invoke(initial_state, config=config)
-        return self.get_run(run_id)
+        return self.get_run(run_id, user_id=user_id, project_id=project_id)
 
-    def init_stream_run(self, prd_text: str, max_debate_rounds: int = 2) -> str:
+    def init_stream_run(
+        self,
+        prd_text: str,
+        max_debate_rounds: int = 2,
+        user_id: str | None = None,
+        project_id: str | None = None,
+    ) -> str:
         """Creates a run_id whose graph execution starts when the client opens /stream."""
         run_id = str(uuid.uuid4())[:8]
-        self._pending_prds[run_id] = (prd_text, max_debate_rounds)
+        self._pending_prds[run_id] = (prd_text, max_debate_rounds, user_id, project_id)
         return run_id
 
     def stream_run(self, run_id: str) -> Iterator[str]:
@@ -45,8 +69,9 @@ class SprintService:
             yield self._format_sse("error", {"message": f"No pending stream for run '{run_id}'"})
             return
 
-        prd_text, max_debate_rounds = self._pending_prds.pop(run_id)
-        config = {"configurable": {"thread_id": run_id}}
+        prd_text, max_debate_rounds, user_id, project_id = self._pending_prds.pop(run_id)
+        thread_id = self._thread_id(run_id, user_id, project_id)
+        config = {"configurable": {"thread_id": thread_id}}
         initial_state = self._build_initial_state(prd_text, max_debate_rounds)
 
         yield self._format_sse("started", {"run_id": run_id, "message": "Pipeline initialized"})
@@ -56,7 +81,7 @@ class SprintService:
                 for node_name in update.keys():
                     yield self._format_sse("node_update", {"node": node_name, "run_id": run_id})
 
-            final_data = self.get_run(run_id)
+            final_data = self.get_run(run_id, user_id=user_id, project_id=project_id)
             yield self._format_sse("complete", final_data)
         except Exception as exc:
             yield self._format_sse("error", {"message": str(exc)})
@@ -69,9 +94,12 @@ class SprintService:
         description: str | None = None,
         acceptance_criteria: list[str] | None = None,
         final_points: int | None = None,
+        user_id: str | None = None,
+        project_id: str | None = None,
     ) -> dict:
         """Human-in-the-Loop edit: updates a story directly in LangGraph checkpointed state."""
-        config = {"configurable": {"thread_id": run_id}}
+        thread_id = self._thread_id(run_id, user_id, project_id)
+        config = {"configurable": {"thread_id": thread_id}}
         snapshot = self._graph.get_state(config)
         if not snapshot or not snapshot.values:
             raise KeyError(f"Run '{run_id}' not found")
@@ -112,10 +140,16 @@ class SprintService:
 
         # Apply the human edits to the paused graph state
         self._graph.update_state(config, state_patch)
-        return self.get_run(run_id)
+        return self.get_run(run_id, user_id=user_id, project_id=project_id)
 
-    def get_run(self, run_id: str) -> dict:
-        config = {"configurable": {"thread_id": run_id}}
+    def get_run(
+        self,
+        run_id: str,
+        user_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict:
+        thread_id = self._thread_id(run_id, user_id, project_id)
+        config = {"configurable": {"thread_id": thread_id}}
         snapshot = self._graph.get_state(config)
         if not snapshot or not snapshot.values:
             raise KeyError(f"Run '{run_id}' not found")
@@ -124,6 +158,8 @@ class SprintService:
         summaries = self._build_summaries(vals)
         return {
             "run_id": run_id,
+            "user_id": user_id,
+            "project_id": project_id,
             "status": vals.get("status", "unknown"),
             "debate_round": vals.get("debate_round", 0),
             "needs_spike_ids": vals.get("needs_spike_ids", []),
@@ -131,8 +167,14 @@ class SprintService:
             "awaiting_approval": bool(snapshot.next),
         }
 
-    def approve_and_export(self, run_id: str) -> dict:
-        config = {"configurable": {"thread_id": run_id}}
+    def approve_and_export(
+        self,
+        run_id: str,
+        user_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict:
+        thread_id = self._thread_id(run_id, user_id, project_id)
+        config = {"configurable": {"thread_id": thread_id}}
         snapshot = self._graph.get_state(config)
         if not snapshot or not snapshot.values:
             raise KeyError(f"Run '{run_id}' not found")

@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from api.schemas import CreateRunRequest, UpdateStoryRequest
 from application.sprint_service import SprintService
+from infrastructure.persistence.idempotency import IdempotencyStore
 
 router = APIRouter(prefix="/api/v1", tags=["sprints"])
 
@@ -10,15 +11,50 @@ def get_service(request: Request) -> SprintService:
     return request.app.state.container.sprint_service
 
 
+def get_idempotency(request: Request) -> tuple[IdempotencyStore, int]:
+    container = request.app.state.container
+    return container.idempotency_store, container.settings.idempotency_ttl_seconds
+
+
 @router.post("/runs")
-def create_run(payload: CreateRunRequest, service: SprintService = Depends(get_service)):
-    return service.start_refinement(payload.prd_text)
+def create_run(
+    payload: CreateRunRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    service: SprintService = Depends(get_service),
+    idem: tuple[IdempotencyStore, int] = Depends(get_idempotency),
+):
+    store, ttl = idem
+    endpoint = "POST:/api/v1/runs"
+    if idempotency_key:
+        cached = store.get(idempotency_key, endpoint)
+        if cached:
+            return cached[1]
+
+    result = service.start_refinement(payload.prd_text)
+    if idempotency_key:
+        store.save(idempotency_key, endpoint, 200, result, ttl)
+    return result
 
 
 @router.post("/runs/init")
-def init_stream_run(payload: CreateRunRequest, service: SprintService = Depends(get_service)):
+def init_stream_run(
+    payload: CreateRunRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    service: SprintService = Depends(get_service),
+    idem: tuple[IdempotencyStore, int] = Depends(get_idempotency),
+):
+    store, ttl = idem
+    endpoint = "POST:/api/v1/runs/init"
+    if idempotency_key:
+        cached = store.get(idempotency_key, endpoint)
+        if cached:
+            return cached[1]
+
     run_id = service.init_stream_run(payload.prd_text)
-    return {"run_id": run_id, "status": "initialized"}
+    result = {"run_id": run_id, "status": "initialized"}
+    if idempotency_key:
+        store.save(idempotency_key, endpoint, 200, result, ttl)
+    return result
 
 
 @router.get("/runs/{run_id}/stream")
@@ -59,8 +95,24 @@ def edit_story(
 
 
 @router.post("/runs/{run_id}/approve")
-def approve_run(run_id: str, service: SprintService = Depends(get_service)):
+def approve_run(
+    run_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    service: SprintService = Depends(get_service),
+    idem: tuple[IdempotencyStore, int] = Depends(get_idempotency),
+):
+    store, ttl = idem
+    endpoint = f"POST:/api/v1/runs/{run_id}/approve"
+    if idempotency_key:
+        cached = store.get(idempotency_key, endpoint)
+        if cached:
+            return cached[1]
+
     try:
-        return service.approve_and_export(run_id)
+        result = service.approve_and_export(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+    if idempotency_key:
+        store.save(idempotency_key, endpoint, 200, result, ttl)
+    return result

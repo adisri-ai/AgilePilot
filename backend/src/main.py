@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.config import Settings
 from core.container import Container
 from api.v1.routes import router as v1_router
-
+from api.v1.auth_routes import router as auth_router
 
 def create_app(container: Container | None = None) -> FastAPI:
     settings = Settings()
@@ -23,7 +23,7 @@ def create_app(container: Container | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(v1_router)
-
+    app.include_router(auth_router)
     @app.get("/health")
     def health():
         return {"status": "ok"}
