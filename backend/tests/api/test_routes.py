@@ -6,6 +6,8 @@ from core.container import Container
 from agents.graph_builder import build_sprint_graph
 from application.sprint_service import SprintService
 from infrastructure.trackers.mock_adapter import MockTrackerAdapter
+from infrastructure.persistence.idempotency import InMemoryIdempotencyStore
+from infrastructure.persistence.repositories import InMemoryWorkspaceRepository
 
 
 def _build_test_client(fake_llm, tmp_path) -> TestClient:
@@ -14,6 +16,8 @@ def _build_test_client(fake_llm, tmp_path) -> TestClient:
     container.llm = fake_llm
     container.tracker = MockTrackerAdapter(export_dir=str(tmp_path))
     container.checkpointer = MemorySaver()
+    container.idempotency_store = InMemoryIdempotencyStore()
+    container.workspace_repo = InMemoryWorkspaceRepository()
     container.graph = build_sprint_graph(
         llm=fake_llm,
         checkpointer=container.checkpointer,
@@ -63,3 +67,21 @@ def test_get_and_approve_nonexistent_run_returns_404(fake_llm, tmp_path):
     with _build_test_client(fake_llm, tmp_path) as client:
         assert client.get("/api/v1/runs/does-not-exist").status_code == 404
         assert client.post("/api/v1/runs/does-not-exist/approve").status_code == 404
+
+
+def test_create_run_idempotency_returns_same_run(fake_llm, tmp_path):
+    with _build_test_client(fake_llm, tmp_path) as client:
+        headers = {"Idempotency-Key": "idem-test-123"}
+        res1 = client.post(
+            "/api/v1/runs",
+            headers=headers,
+            json={"prd_text": "Users should be able to reset their password securely."},
+        )
+        res2 = client.post(
+            "/api/v1/runs",
+            headers=headers,
+            json={"prd_text": "Users should be able to reset their password securely."},
+        )
+        assert res1.status_code == 200
+        assert res2.status_code == 200
+        assert res1.json()["run_id"] == res2.json()["run_id"]
