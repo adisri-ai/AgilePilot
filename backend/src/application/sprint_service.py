@@ -6,9 +6,17 @@ from domain.ports import IssueTracker
 
 
 class SprintService:
-    def __init__(self, graph, tracker: IssueTracker):
+    def __init__(
+        self,
+        graph,
+        tracker: IssueTracker,
+        event_bus=None,
+        job_queue=None,
+    ):
         self._graph = graph
         self._tracker = tracker
+        self._event_bus = event_bus
+        self._job_queue = job_queue
         # Stores pending PRD text + tenant context for runs started via SSE streaming
         self._pending_prds: dict[str, tuple[str, int, str | None, str | None]] = {}
 
@@ -35,6 +43,7 @@ class SprintService:
             "needs_spike_ids": [],
             "final_points": {},
             "status": "running",
+            "version": 1,
         }
 
     def start_refinement(
@@ -58,13 +67,29 @@ class SprintService:
         user_id: str | None = None,
         project_id: str | None = None,
     ) -> str:
-        """Creates a run_id whose graph execution starts when the client opens /stream."""
+        """Creates a run_id. Enqueues to Redis if job_queue is configured, else runs in-process on /stream."""
         run_id = str(uuid.uuid4())[:8]
-        self._pending_prds[run_id] = (prd_text, max_debate_rounds, user_id, project_id)
+        if self._job_queue is not None:
+            self._job_queue.enqueue(
+                {
+                    "run_id": run_id,
+                    "prd_text": prd_text,
+                    "max_debate_rounds": max_debate_rounds,
+                    "user_id": user_id,
+                    "project_id": project_id,
+                }
+            )
+        else:
+            self._pending_prds[run_id] = (prd_text, max_debate_rounds, user_id, project_id)
         return run_id
 
     def stream_run(self, run_id: str) -> Iterator[str]:
-        """Yields Server-Sent Events (SSE) as each LangGraph node finishes."""
+        """Yields Server-Sent Events (SSE) from Redis Pub/Sub (worker mode) or in-process execution."""
+        if self._event_bus is not None and run_id not in self._pending_prds:
+            channel = f"run:{run_id}:events"
+            yield from self._event_bus.subscribe(channel, stop_events={"complete", "error"})
+            return
+
         if run_id not in self._pending_prds:
             yield self._format_sse("error", {"message": f"No pending stream for run '{run_id}'"})
             return
@@ -94,10 +119,11 @@ class SprintService:
         description: str | None = None,
         acceptance_criteria: list[str] | None = None,
         final_points: int | None = None,
+        expected_version: int | None = None,
         user_id: str | None = None,
         project_id: str | None = None,
     ) -> dict:
-        """Human-in-the-Loop edit: updates a story directly in LangGraph checkpointed state."""
+        """Human-in-the-Loop edit with Optimistic Concurrency Control."""
         thread_id = self._thread_id(run_id, user_id, project_id)
         config = {"configurable": {"thread_id": thread_id}}
         snapshot = self._graph.get_state(config)
@@ -105,6 +131,12 @@ class SprintService:
             raise KeyError(f"Run '{run_id}' not found")
 
         vals = snapshot.values
+        current_version = vals.get("version", 1)
+        if expected_version is not None and expected_version != current_version:
+            raise ValueError(
+                f"Version conflict: expected {expected_version}, current is {current_version}. Refresh and retry."
+            )
+
         stories: list[UserStory] = list(vals.get("stories", []))
         updated_stories: list[UserStory] = []
         found = False
@@ -131,7 +163,10 @@ class SprintService:
         if not found:
             raise KeyError(f"Story '{story_id}' not found in run '{run_id}'")
 
-        state_patch: dict = {"stories": updated_stories}
+        state_patch: dict = {
+            "stories": updated_stories,
+            "version": current_version + 1,
+        }
 
         if final_points is not None:
             pts_map = dict(vals.get("final_points", {}))
@@ -165,6 +200,7 @@ class SprintService:
             "needs_spike_ids": vals.get("needs_spike_ids", []),
             "stories": [s.model_dump() for s in summaries],
             "awaiting_approval": bool(snapshot.next),
+            "version": vals.get("version", 1),
         }
 
     def approve_and_export(

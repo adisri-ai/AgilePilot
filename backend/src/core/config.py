@@ -20,3 +20,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    # Phase 3: Multi-Model Routing & Rate Limiting
+    groq_reasoning_model: str = "llama-3.3-70b-versatile"   # PM decomposer & poker debate
+    groq_fast_model: str = "llama-3.1-8b-instant"          # Specialist reviewers (QA/Security/UX)
+    groq_fallback_model: str = "gemma2-9b-it"              # Secondary fallback model
+    rate_limiter_backend: str = "memory"                   # "redis" | "memory"
+    groq_rpm_limit: int = 25                               # Stay slightly below Groq's 30 RPM free limit
+    groq_tpm_limit: int = 12000                            # Estimated tokens/min budget
