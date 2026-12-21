@@ -1,5 +1,7 @@
+import json
 import uuid
-from domain.models import RefinedStorySummary
+from typing import Iterator
+from domain.models import RefinedStorySummary, UserStory
 from domain.ports import IssueTracker
 
 
@@ -7,12 +9,11 @@ class SprintService:
     def __init__(self, graph, tracker: IssueTracker):
         self._graph = graph
         self._tracker = tracker
+        # Stores pending PRD text for runs started via SSE streaming
+        self._pending_prds: dict[str, tuple[str, int]] = {}
 
-    def start_refinement(self, prd_text: str, max_debate_rounds: int = 2) -> dict:
-        run_id = str(uuid.uuid4())[:8]
-        config = {"configurable": {"thread_id": run_id}}
-
-        initial_state = {
+    def _build_initial_state(self, prd_text: str, max_debate_rounds: int = 2) -> dict:
+        return {
             "prd_text": prd_text,
             "stories": [],
             "findings": [],
@@ -24,7 +25,93 @@ class SprintService:
             "final_points": {},
             "status": "running",
         }
+
+    def start_refinement(self, prd_text: str, max_debate_rounds: int = 2) -> dict:
+        run_id = str(uuid.uuid4())[:8]
+        config = {"configurable": {"thread_id": run_id}}
+        initial_state = self._build_initial_state(prd_text, max_debate_rounds)
         self._graph.invoke(initial_state, config=config)
+        return self.get_run(run_id)
+
+    def init_stream_run(self, prd_text: str, max_debate_rounds: int = 2) -> str:
+        """Creates a run_id whose graph execution starts when the client opens /stream."""
+        run_id = str(uuid.uuid4())[:8]
+        self._pending_prds[run_id] = (prd_text, max_debate_rounds)
+        return run_id
+
+    def stream_run(self, run_id: str) -> Iterator[str]:
+        """Yields Server-Sent Events (SSE) as each LangGraph node finishes."""
+        if run_id not in self._pending_prds:
+            yield self._format_sse("error", {"message": f"No pending stream for run '{run_id}'"})
+            return
+
+        prd_text, max_debate_rounds = self._pending_prds.pop(run_id)
+        config = {"configurable": {"thread_id": run_id}}
+        initial_state = self._build_initial_state(prd_text, max_debate_rounds)
+
+        yield self._format_sse("started", {"run_id": run_id, "message": "Pipeline initialized"})
+
+        try:
+            for update in self._graph.stream(initial_state, config=config, stream_mode="updates"):
+                for node_name in update.keys():
+                    yield self._format_sse("node_update", {"node": node_name, "run_id": run_id})
+
+            final_data = self.get_run(run_id)
+            yield self._format_sse("complete", final_data)
+        except Exception as exc:
+            yield self._format_sse("error", {"message": str(exc)})
+
+    def update_story(
+        self,
+        run_id: str,
+        story_id: str,
+        title: str | None = None,
+        description: str | None = None,
+        acceptance_criteria: list[str] | None = None,
+        final_points: int | None = None,
+    ) -> dict:
+        """Human-in-the-Loop edit: updates a story directly in LangGraph checkpointed state."""
+        config = {"configurable": {"thread_id": run_id}}
+        snapshot = self._graph.get_state(config)
+        if not snapshot or not snapshot.values:
+            raise KeyError(f"Run '{run_id}' not found")
+
+        vals = snapshot.values
+        stories: list[UserStory] = list(vals.get("stories", []))
+        updated_stories: list[UserStory] = []
+        found = False
+
+        for s in stories:
+            if s.id == story_id:
+                found = True
+                updated_stories.append(
+                    s.model_copy(
+                        update={
+                            "title": title if title is not None else s.title,
+                            "description": description if description is not None else s.description,
+                            "acceptance_criteria": (
+                                acceptance_criteria
+                                if acceptance_criteria is not None
+                                else s.acceptance_criteria
+                            ),
+                        }
+                    )
+                )
+            else:
+                updated_stories.append(s)
+
+        if not found:
+            raise KeyError(f"Story '{story_id}' not found in run '{run_id}'")
+
+        state_patch: dict = {"stories": updated_stories}
+
+        if final_points is not None:
+            pts_map = dict(vals.get("final_points", {}))
+            pts_map[story_id] = final_points
+            state_patch["final_points"] = pts_map
+
+        # Apply the human edits to the paused graph state
+        self._graph.update_state(config, state_patch)
         return self.get_run(run_id)
 
     def get_run(self, run_id: str) -> dict:
@@ -61,6 +148,10 @@ class SprintService:
             "status": "approved",
             "exported_keys": exported_keys,
         }
+
+    @staticmethod
+    def _format_sse(event: str, data: dict) -> str:
+        return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
     @staticmethod
     def _build_summaries(vals: dict) -> list[RefinedStorySummary]:
