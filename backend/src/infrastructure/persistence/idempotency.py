@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
-
+import threading
 
 class IdempotencyStore(Protocol):
     def get(self, key: str, endpoint: str) -> tuple[int, dict] | None: ...
@@ -9,10 +9,16 @@ class IdempotencyStore(Protocol):
 
 
 class InMemoryIdempotencyStore:
-    """Zero-dependency store used for local dev and pytest."""
+    """Thread-safe zero-dependency store used for local dev and pytest."""
 
     def __init__(self):
         self._store: dict[tuple[str, str], tuple[int, dict, datetime]] = {}
+        self._locks: dict[tuple[str, str], threading.Lock] = {}
+        self._global_lock = threading.Lock()
+
+    def get_lock(self, key: str, endpoint: str) -> threading.Lock:
+        with self._global_lock:
+            return self._locks.setdefault((key, endpoint), threading.Lock())
 
     def get(self, key: str, endpoint: str) -> tuple[int, dict] | None:
         entry = self._store.get((key, endpoint))
@@ -27,8 +33,6 @@ class InMemoryIdempotencyStore:
     def save(self, key: str, endpoint: str, status_code: int, body: dict, ttl_seconds: int) -> None:
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
         self._store[(key, endpoint)] = (status_code, body, expires_at)
-
-
 class PostgresIdempotencyStore:
     """Durable idempotency store backed by PostgreSQL."""
 

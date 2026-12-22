@@ -26,6 +26,16 @@ def create_run(
     store, ttl = idem
     endpoint = "POST:/api/v1/runs"
     if idempotency_key:
+        lock = store.get_lock(idempotency_key, endpoint) if hasattr(store, "get_lock") else None
+        if lock:
+            with lock:
+                cached = store.get(idempotency_key, endpoint)
+                if cached:
+                    return cached[1]
+                result = service.start_refinement(payload.prd_text)
+                store.save(idempotency_key, endpoint, 200, result, ttl)
+                return result
+
         cached = store.get(idempotency_key, endpoint)
         if cached:
             return cached[1]

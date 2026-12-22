@@ -15,6 +15,7 @@ class GroqLLMAdapter:
             api_key=api_key,
             model=model,
             temperature=0.2,
+            max_tokens=450,
         )
         self._max_retries = max_retries
 

@@ -15,7 +15,7 @@ def make_reviewer_node(llm: LLMProvider, role: str):
         )
         result = llm.generate_structured(
             system_prompt=system_prompt,
-            user_prompt=f"Review these user stories:\n\n{stories_text}",
+            user_prompt=f"Review these user stories:\n\n{stories_text}\n\nReturn at most 3 concise findings (1 sentence each).",
             schema=ReviewOutput,
         )
         # Ensure role tag matches the strategy
